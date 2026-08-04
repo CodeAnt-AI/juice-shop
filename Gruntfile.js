@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014-2025 Bjoern Kimminich & the OWASP Juice Shop contributors.
+ * Copyright (c) 2014-2026 Bjoern Kimminich & the OWASP Juice Shop contributors.
  * SPDX-License-Identifier: MIT
  */
 
@@ -40,7 +40,6 @@ module.exports = function (grunt) {
               'ctf.key',
               'swagger.yml',
               'server.ts',
-              'config.schema.yml',
               'build/**',
               '!build/reports/**',
               'bom.json',
@@ -48,7 +47,6 @@ module.exports = function (grunt) {
               'config/*.yml',
               'data/*.ts',
               'data/static/**',
-              'data/chatbot/.gitkeep',
               'encryptionkeys/**',
               'frontend/dist/frontend/**',
               'frontend/dist/bom/**',
