@@ -1,9 +1,8 @@
 /*
- * Copyright (c) 2014-2025 Bjoern Kimminich & the OWASP Juice Shop contributors.
+ * Copyright (c) 2014-2026 Bjoern Kimminich & the OWASP Juice Shop contributors.
  * SPDX-License-Identifier: MIT
  */
 
-/* jslint node: true */
 import {
   Model,
   type InferAttributes,
@@ -13,7 +12,7 @@ import {
   type Sequelize
 } from 'sequelize'
 
-const CHALLENGE_KEYS = [
+export const CHALLENGE_KEYS = [
   'restfulXssChallenge',
   'accessLogDisclosureChallenge',
   'registerAdminChallenge',
@@ -116,14 +115,17 @@ const CHALLENGE_KEYS = [
   'resetPasswordUvoginChallenge',
   'geoStalkingMetaChallenge',
   'geoStalkingVisualChallenge',
-  'killChatbotChallenge',
   'nullByteChallenge',
-  'bullyChatbotChallenge',
   'lfrChallenge',
   'closeNotificationsChallenge',
   'csafChallenge',
   'exposedCredentialsChallenge',
-  'leakedApiKeyChallenge'
+  'leakedApiKeyChallenge',
+  'passwordHashLeakChallenge',
+  'chatbotPromptInjectionChallenge',
+  'chatbotGreedyInjectionChallenge',
+  'aiDebuggingChallenge',
+  'systemPromptExtractionChallenge'
 ] as const
 
 export type ChallengeKey = typeof CHALLENGE_KEYS[number]

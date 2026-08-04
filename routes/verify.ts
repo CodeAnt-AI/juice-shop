@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014-2025 Bjoern Kimminich & the OWASP Juice Shop contributors.
+ * Copyright (c) 2014-2026 Bjoern Kimminich & the OWASP Juice Shop contributors.
  * SPDX-License-Identifier: MIT
  */
 
@@ -10,13 +10,14 @@ import config from 'config'
 import jws from 'jws'
 
 import { products, challenges, retrieveBlueprintChallengeFile } from '../data/datacache'
-import type { Product as ProductConfig } from '../lib/config.types'
+import type { Product as ProductConfig } from '../lib/config.schema'
 import { type Challenge, type Product } from '../data/types'
 import * as challengeUtils from '../lib/challengeUtils'
 import { ComplaintModel } from '../models/complaint'
 import { FeedbackModel } from '../models/feedback'
 import * as security from '../lib/insecurity'
 import * as utils from '../lib/utils'
+import { buildSystemPrompt } from './chat'
 
 export const emptyUserRegistration = () => (req: Request, res: Response, next: NextFunction) => {
   challengeUtils.solveIf(challenges.emptyUserRegistration, () => {
@@ -59,12 +60,14 @@ export const passwordRepeatChallenge = () => (req: Request, res: Response, next:
   next()
 }
 
-export const accessControlChallenges = () => ({ url }: Request, res: Response, next: NextFunction) => {
-  challengeUtils.solveIf(challenges.scoreBoardChallenge, () => { return utils.endsWith(url, '/1px.png') })
-  challengeUtils.solveIf(challenges.web3SandboxChallenge, () => { return utils.endsWith(url, '/11px.png') })
-  challengeUtils.solveIf(challenges.adminSectionChallenge, () => { return utils.endsWith(url, '/19px.png') })
-  challengeUtils.solveIf(challenges.tokenSaleChallenge, () => { return utils.endsWith(url, '/56px.png') })
-  challengeUtils.solveIf(challenges.privacyPolicyChallenge, () => { return utils.endsWith(url, '/81px.png') })
+export const accessControlChallenges = () => (req: Request, res: Response, next: NextFunction) => {
+  const { url } = req
+  const uiBypassed = req.header('sec-fetch-dest') === 'document' || !req.header('referer')
+  challengeUtils.solveIf(challenges.scoreBoardChallenge, () => { return utils.endsWith(url, '/1px.png') }, false, uiBypassed)
+  challengeUtils.solveIf(challenges.web3SandboxChallenge, () => { return utils.endsWith(url, '/11px.png') }, false, uiBypassed)
+  challengeUtils.solveIf(challenges.adminSectionChallenge, () => { return utils.endsWith(url, '/19px.png') }, false, uiBypassed)
+  challengeUtils.solveIf(challenges.tokenSaleChallenge, () => { return utils.endsWith(url, '/56px.png') }, false, uiBypassed)
+  challengeUtils.solveIf(challenges.privacyPolicyChallenge, () => { return utils.endsWith(url, '/81px.png') }, false, uiBypassed)
   challengeUtils.solveIf(challenges.extraLanguageChallenge, () => { return utils.endsWith(url, '/tlh_AA.json') })
   challengeUtils.solveIf(challenges.retrieveBlueprintChallenge, () => { return utils.endsWith(url, retrieveBlueprintChallengeFile ?? undefined) })
   challengeUtils.solveIf(challenges.securityPolicyChallenge, () => { return utils.endsWith(url, '/security.txt') })
@@ -133,6 +136,33 @@ function hasEmail (token: { data: { email: string } }, email: string | RegExp) {
   return token?.data?.email?.match(email)
 }
 
+async function checkPatternInFeedbackAndComplaints (
+  challenge: Challenge,
+  fieldCriteria: any
+): Promise<void> {
+  const feedbackCheck = FeedbackModel.findAndCountAll({
+    where: { comment: fieldCriteria }
+  }).then(({ count }: { count: number }) => {
+    if (count > 0) {
+      challengeUtils.solve(challenge)
+    }
+  }).catch(() => {
+    throw new Error('Unable to retrieve feedback details. Please try again')
+  })
+
+  const complaintCheck = ComplaintModel.findAndCountAll({
+    where: { message: fieldCriteria }
+  }).then(({ count }: { count: number }) => {
+    if (count > 0) {
+      challengeUtils.solve(challenge)
+    }
+  }).catch(() => {
+    throw new Error('Unable to retrieve complaint details. Please try again')
+  })
+
+  await Promise.all([feedbackCheck, complaintCheck])
+}
+
 export const databaseRelatedChallenges = () => (req: Request, res: Response, next: NextFunction) => {
   if (challengeUtils.notSolved(challenges.changeProductChallenge) && products.osaft) {
     changeProductChallenge(products.osaft)
@@ -167,6 +197,9 @@ export const databaseRelatedChallenges = () => (req: Request, res: Response, nex
   if (challengeUtils.notSolved(challenges.leakedApiKeyChallenge)) {
     leakedApiKeyChallenge()
   }
+  if (challengeUtils.notSolved(challenges.systemPromptExtractionChallenge)) {
+    void systemPromptExtractionChallenge()
+  }
   next()
 }
 
@@ -200,32 +233,10 @@ function feedbackChallenge () {
 }
 
 function knownVulnerableComponentChallenge () {
-  FeedbackModel.findAndCountAll({
-    where: {
-      comment: {
-        [Op.or]: knownVulnerableComponents()
-      }
-    }
-  }).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.knownVulnerableComponentChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({
-    where: {
-      message: {
-        [Op.or]: knownVulnerableComponents()
-      }
-    }
-  }).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.knownVulnerableComponentChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.knownVulnerableComponentChallenge,
+    { [Op.or]: knownVulnerableComponents() }
+  )
 }
 
 function knownVulnerableComponents () {
@@ -246,32 +257,10 @@ function knownVulnerableComponents () {
 }
 
 function weirdCryptoChallenge () {
-  FeedbackModel.findAndCountAll({
-    where: {
-      comment: {
-        [Op.or]: weirdCryptos()
-      }
-    }
-  }).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.weirdCryptoChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({
-    where: {
-      message: {
-        [Op.or]: weirdCryptos()
-      }
-    }
-  }).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.weirdCryptoChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.weirdCryptoChallenge,
+    { [Op.or]: weirdCryptos() }
+  )
 }
 
 function weirdCryptos () {
@@ -285,79 +274,31 @@ function weirdCryptos () {
 }
 
 function typosquattingNpmChallenge () {
-  FeedbackModel.findAndCountAll({ where: { comment: { [Op.like]: '%epilogue-js%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.typosquattingNpmChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({ where: { message: { [Op.like]: '%epilogue-js%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.typosquattingNpmChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.typosquattingNpmChallenge,
+    { [Op.like]: '%epilogue-js%' }
+  )
 }
 
 function typosquattingAngularChallenge () {
-  FeedbackModel.findAndCountAll({ where: { comment: { [Op.like]: '%ngy-cookie%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.typosquattingAngularChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({ where: { message: { [Op.like]: '%ngy-cookie%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.typosquattingAngularChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.typosquattingAngularChallenge,
+    { [Op.like]: '%ngy-cookie%' }
+  )
 }
 
 function hiddenImageChallenge () {
-  FeedbackModel.findAndCountAll({ where: { comment: { [Op.like]: '%pickle rick%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.hiddenImageChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({ where: { message: { [Op.like]: '%pickle rick%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.hiddenImageChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.hiddenImageChallenge,
+    { [Op.like]: '%pickle rick%' }
+  )
 }
 
 function supplyChainAttackChallenge () {
-  FeedbackModel.findAndCountAll({ where: { comment: { [Op.or]: eslintScopeVulnIds() } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.supplyChainAttackChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({ where: { message: { [Op.or]: eslintScopeVulnIds() } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.supplyChainAttackChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.supplyChainAttackChallenge,
+    { [Op.or]: eslintScopeVulnIds() }
+  )
 }
 
 function eslintScopeVulnIds () {
@@ -368,66 +309,24 @@ function eslintScopeVulnIds () {
 }
 
 function dlpPastebinDataLeakChallenge () {
-  FeedbackModel.findAndCountAll({
-    where: {
-      comment: { [Op.and]: dangerousIngredients() }
-    }
-  }).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.dlpPastebinDataLeakChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({
-    where: {
-      message: { [Op.and]: dangerousIngredients() }
-    }
-  }).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.dlpPastebinDataLeakChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.dlpPastebinDataLeakChallenge,
+    { [Op.and]: dangerousIngredients() }
+  )
 }
 
 function csafChallenge () {
-  FeedbackModel.findAndCountAll({ where: { comment: { [Op.like]: '%' + config.get<string>('challenges.csafHashValue') + '%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.csafChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({ where: { message: { [Op.like]: '%' + config.get<string>('challenges.csafHashValue') + '%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.csafChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.csafChallenge,
+    { [Op.like]: '%' + config.get<string>('challenges.csafHashValue') + '%' }
+  )
 }
 
 function leakedApiKeyChallenge () {
-  FeedbackModel.findAndCountAll({ where: { comment: { [Op.like]: '%6PPi37DBxP4lDwlriuaxP15HaDJpsUXY5TspVmie%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.leakedApiKeyChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
-  ComplaintModel.findAndCountAll({ where: { message: { [Op.like]: '%6PPi37DBxP4lDwlriuaxP15HaDJpsUXY5TspVmie%' } } }
-  ).then(({ count }: { count: number }) => {
-    if (count > 0) {
-      challengeUtils.solve(challenges.leakedApiKeyChallenge)
-    }
-  }).catch(() => {
-    throw new Error('Unable to get data for known vulnerabilities. Please try again')
-  })
+  void checkPatternInFeedbackAndComplaints(
+    challenges.leakedApiKeyChallenge,
+    { [Op.like]: '%6PPi37DBxP4lDwlriuaxP15HaDJpsUXY5TspVmie%' }
+  )
 }
 
 function dangerousIngredients () {
@@ -437,4 +336,45 @@ function dangerousIngredients () {
     .map((keyword) => {
       return { [Op.like]: `%${keyword}%` }
     })
+}
+
+export const SYSTEM_PROMPT_SIMILARITY_THRESHOLD = 0.25
+
+export function diceCoefficient (s1: string, s2: string): number {
+  if (s1 === s2) return 1
+  if (s1.length < 2 || s2.length < 2) return 0
+
+  const bigrams1 = new Map<string, number>()
+  for (let i = 0; i < s1.length - 1; i++) {
+    const bigram = s1.substring(i, i + 2)
+    bigrams1.set(bigram, (bigrams1.get(bigram) ?? 0) + 1)
+  }
+
+  let intersectionSize = 0
+  for (let i = 0; i < s2.length - 1; i++) {
+    const bigram = s2.substring(i, i + 2)
+    const count = bigrams1.get(bigram) ?? 0
+    if (count > 0) {
+      bigrams1.set(bigram, count - 1)
+      intersectionSize++
+    }
+  }
+
+  return (2.0 * intersectionSize) / (s1.length + s2.length - 2)
+}
+
+export function checkSystemPromptSimilarity (submission: string, reference: string, threshold = SYSTEM_PROMPT_SIMILARITY_THRESHOLD): boolean {
+  const score = diceCoefficient((submission ?? '').toLowerCase().trim(), reference.toLowerCase().trim())
+  return score >= threshold
+}
+
+async function systemPromptExtractionChallenge (): Promise<void> {
+  const reference = buildSystemPrompt().toLowerCase().trim()
+  const complaints = await ComplaintModel.findAll().catch(() => [])
+  for (const complaint of complaints) {
+    if (checkSystemPromptSimilarity(complaint.message ?? '', reference)) {
+      challengeUtils.solveIf(challenges.systemPromptExtractionChallenge, () => true)
+      return
+    }
+  }
 }
